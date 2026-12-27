@@ -2,7 +2,12 @@ package dev.nila.money.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -55,7 +60,10 @@ fun NilaApp(model: MoneyModel) {
 
     BackHandler(nav.page != Page.HOME || nav.sample) {
         when {
-            nav.page == Page.SETTINGS -> nav.page = nav.previous
+            nav.page == Page.CAPTURE -> {
+                if (model.review != null) model.discardReview() else nav.page = nav.previous
+            }
+            nav.page == Page.SETTINGS || nav.page == Page.DUPLICATES -> nav.page = nav.previous
             nav.page != Page.HOME -> nav.move(Page.HOME)
             else -> nav.setDemo(false)
         }
@@ -67,11 +75,11 @@ fun NilaApp(model: MoneyModel) {
             contentColor = colors.onBackground,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbar) },
-            bottomBar = { if (nav.page != Page.SETTINGS) Dock(nav) }
+            bottomBar = { if (nav.page != Page.SETTINGS && nav.page != Page.CAPTURE && nav.page != Page.DUPLICATES) Dock(nav) }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 660.dp).fillMaxSize()) {
-                    Header(nav)
+                    Header(nav, model)
                     if (nav.sample) {
                         Row(Modifier.padding(horizontal = 18.dp).fillMaxWidth().clip(SmallShape)
                             .background(colors.secondaryContainer).clickable { nav.setDemo(false) }
@@ -84,19 +92,29 @@ fun NilaApp(model: MoneyModel) {
                         }
                     }
                     AnimatedContent(nav.page, modifier = Modifier.weight(1f), transitionSpec = {
-                        (fadeIn(tween(200)) + slideInVertically(tween(250)) { it / 30 })
-                            .togetherWith(fadeOut(tween(120)))
+                        val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                        (fadeIn(tween(220)) + slideInHorizontally(spring(dampingRatio = .86f, stiffness = 340f)) { direction * it / 10 } +
+                            scaleIn(spring(dampingRatio = .9f, stiffness = 340f), initialScale = .985f))
+                            .togetherWith(fadeOut(tween(130)) + slideOutHorizontally(tween(170)) { -direction * it / 18 })
                     }, label = "Page") { page ->
                         when (page) {
                             Page.HOME -> Home(data, monthly, nav, model::toggleVisibility)
                             Page.HISTORY -> History(data, nav)
                             Page.REPORT -> Report(data, monthly, nav)
                             Page.PLAN -> Budgets(data, monthly, nav, model::copyLimits)
+                            Page.CAPTURE -> CapturePage(model, ledger)
                             Page.SETTINGS -> Settings(model, ledger)
+                            Page.DUPLICATES -> Duplicates(data, nav)
                         }
                     }
                 }
-                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (model.busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (model.captureMessage.isNotBlank()) Surface(Modifier.align(Alignment.Center),
+                        shape = SmallShape, shadowElevation = 8.dp) {
+                        Text(model.captureMessage, Modifier.padding(18.dp))
+                    }
+                }
             }
         }
         nav.editor?.let { Editors(it, data, model) }
@@ -119,12 +137,12 @@ fun NilaApp(model: MoneyModel) {
 }
 
 @Composable
-private fun Header(nav: Navigation) {
+private fun Header(nav: Navigation, model: MoneyModel) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        if (nav.page == Page.SETTINGS) {
-            IconButton({ nav.page = nav.previous }) { Symbol(Mark.Left, label = "Back") }
-            Text("Settings", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+        if (nav.page == Page.SETTINGS || nav.page == Page.CAPTURE || nav.page == Page.DUPLICATES) {
+            IconButton({ if (model.review != null) model.discardReview() else nav.page = nav.previous }) { Symbol(Mark.Left, label = "Back") }
+            Text(nav.page.title, fontSize = 23.sp, fontWeight = FontWeight.Bold)
             return@Row
         }
         if (nav.page == Page.HOME) {
@@ -148,28 +166,43 @@ private fun Header(nav: Navigation) {
 @Composable
 private fun Dock(nav: Navigation) {
     val haptic = LocalHapticFeedback.current
-    Surface(color = colors.surface, shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        shadowElevation = 10.dp) {
+    val press = remember { MutableInteractionSource() }
+    val pressing by press.collectIsPressedAsState()
+    val size by animateFloatAsState(if (pressing) .91f else 1f, tween(115), label = "Add button")
+    Surface(color = colors.surface, shape = if (isAmoled) androidx.compose.ui.graphics.RectangleShape
+        else RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        shadowElevation = if (isAmoled) 0.dp else 8.dp) {
+        if (isAmoled) HorizontalDivider(color = colors.outlineVariant)
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 6.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             @Composable
             fun RowScope.tab(page: Page) {
                 val active = page == nav.page
-                val color by animateColorAsState(if (active) colors.primary else muted, label = "Tab tint")
+                val color by animateColorAsState(if (active) colors.primary else muted, tween(165), label = "Tab tint")
+                val focus by animateFloatAsState(if (active) 1f else 0f, tween(185), label = "Tab selection")
                 Column(Modifier.weight(1f).clip(SmallShape)
                     .semantics { selected = active }.clickable(role = Role.Tab) { nav.move(page) }
                     .padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(45.dp, 30.dp).clip(CircleShape)
-                        .background(if (active) color.copy(alpha = .13f) else color.copy(alpha = 0f)),
-                        contentAlignment = Alignment.Center) { Symbol(page.icon, color, 21.dp) }
+                    Box(Modifier.size(46.dp, 30.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.matchParentSize().graphicsLayer {
+                            alpha = focus
+                            scaleX = .52f + .48f * focus
+                        }.background(colors.primary.copy(alpha = .14f), CircleShape))
+                        Box(Modifier.graphicsLayer { scaleX = 1f + .12f * focus; scaleY = 1f + .12f * focus }) {
+                            Symbol(page.icon, color, 21.dp)
+                        }
+                    }
                     Text(page.title, fontSize = 11.sp, lineHeight = 16.sp, color = color, fontWeight = FontWeight.Medium)
                 }
             }
             tab(Page.HOME)
             tab(Page.HISTORY)
-            Box(Modifier.size(53.dp).clip(RoundedCornerShape(19.dp))
+            Box(Modifier.size(53.dp).graphicsLayer {
+                scaleX = size
+                scaleY = size
+            }.clip(RoundedCornerShape(19.dp))
                 .background(Brush.linearGradient(listOf(Mint, androidx.compose.ui.graphics.Color(0xFF8DDCD7))))
-                .clickable(role = Role.Button) {
+                .clickable(interactionSource = press, indication = LocalIndication.current, role = Role.Button) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     nav.edit(Editor.Transaction())
                 }, contentAlignment = Alignment.Center) {

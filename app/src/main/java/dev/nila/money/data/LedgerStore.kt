@@ -2,6 +2,7 @@ package dev.nila.money.data
 
 import android.content.ContentValues
 import android.content.Context
+import androidx.core.database.sqlite.transaction
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import dev.nila.money.domain.*
@@ -9,7 +10,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 /** The only writer. Validate the resulting ledger before allowing each transaction to commit. */
-class LedgerStore(context: Context, file: String? = "nila.db") : SQLiteOpenHelper(context, file, null, 1) {
+class LedgerStore(context: Context, file: String? = "nila.db") : SQLiteOpenHelper(context, file, null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
@@ -21,7 +22,8 @@ class LedgerStore(context: Context, file: String? = "nila.db") : SQLiteOpenHelpe
         db.execSQL("""CREATE TABLE entries(
             id TEXT PRIMARY KEY NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0),
             day TEXT NOT NULL, category TEXT NOT NULL REFERENCES categories(id),
-            method TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)""")
+            method TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL,
+            source TEXT NOT NULL DEFAULT 'MANUAL', bank TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '')""")
         db.execSQL("CREATE INDEX entries_day ON entries(day DESC, created DESC)")
         // NULL means the overall limit. The expression index enforces one per month.
         db.execSQL("""CREATE TABLE budgets(
@@ -32,7 +34,14 @@ class LedgerStore(context: Context, file: String? = "nila.db") : SQLiteOpenHelpe
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("No migration from $oldVersion to $newVersion")
+        // Additive columns only; existing rows are preserved.
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'")
+            db.execSQL("ALTER TABLE entries ADD COLUMN bank TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN ref TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     fun read(): Ledger = readableDatabase.snapshot()
@@ -44,11 +53,11 @@ class LedgerStore(context: Context, file: String? = "nila.db") : SQLiteOpenHelpe
                     FlowType.valueOf(c.getString(2)), Glyph.valueOf(c.getString(3)), c.getInt(4)))
             }
         }
-        val entries = rawQuery("""SELECT id,amount,day,category,method,note,created FROM entries
+        val entries = rawQuery("""SELECT id,amount,day,category,method,note,created,source,bank,ref FROM entries
             ORDER BY day DESC,created DESC,id""", null).use { c ->
             buildList {
                 while (c.moveToNext()) add(Entry(c.getString(0), c.getLong(1), LocalDate.parse(c.getString(2)),
-                    c.getString(3), Method.valueOf(c.getString(4)), c.getString(5), c.getLong(6)))
+                    c.getString(3), Method.valueOf(c.getString(4)), c.getString(5), c.getLong(6), Source.valueOf(c.getString(7)), c.getString(8), c.getString(9)))
             }
         }
         val budgets = rawQuery("SELECT month,category,cap FROM budgets ORDER BY rowid", null).use { c ->
@@ -62,15 +71,22 @@ class LedgerStore(context: Context, file: String? = "nila.db") : SQLiteOpenHelpe
 
     private fun write(block: SQLiteDatabase.() -> Unit): Ledger {
         val db = writableDatabase
-        db.beginTransaction()
-        return try {
-            db.block()
-            val result = db.snapshot()
-            db.setTransactionSuccessful()
-            result
-        } finally {
-            db.endTransaction()
+        return db.transaction {
+            block()
+            snapshot()
         }
+    }
+
+    /** Ignore repeated IDs without overwriting entries the owner has edited. */
+    fun append(items: List<Entry>): Pair<Ledger, Int> {
+        var added = 0
+        val updated = write {
+            for (item in items) {
+                val row = insertWithOnConflict("entries", null, item.values(), SQLiteDatabase.CONFLICT_IGNORE)
+                if (row != -1L) added++
+            }
+        }
+        return updated to added
     }
 
     fun save(item: Entry) = write { replaceOrThrow("entries", null, item.values()) }
@@ -119,6 +135,9 @@ private fun Entry.values() = ContentValues().apply {
     put("method", method.name)
     put("note", note)
     put("created", created)
+    put("source", source.name)
+    put("bank", bank)
+    put("ref", ref)
 }
 
 private fun Category.values() = ContentValues().apply {

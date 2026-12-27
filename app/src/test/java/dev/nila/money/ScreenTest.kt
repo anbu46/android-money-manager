@@ -60,6 +60,51 @@ class ScreenTest {
         path.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
 
+    @Test fun amoledPersistsAndFinvuStartsDisconnected() {
+        val model = open()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("AMOLED").performClick().assertIsSelected()
+        ui.runOnIdle {
+            assertEquals(ThemeChoice.AMOLED, model.theme)
+            val prefs = ui.activity.getSharedPreferences(dev.nila.money.reminders.PREFS, 0)
+            assertEquals("AMOLED", prefs.getString("theme", ""))
+        }
+        snapshot("settings-amoled")
+        ui.onNodeWithContentDescription("Back").performClick()
+        snapshot("welcome-amoled")
+        ui.onNodeWithText("Bank & SMS").performClick()
+        ui.onNodeWithText("Account Aggregator").performClick()
+        ui.onNodeWithText("Choose Finvu JSON").assertIsEnabled()
+        ui.onNodeWithText("Open Finvu").performScrollTo().assertIsEnabled()
+        snapshot("finvu-amoled")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.runOnIdle {
+            assertTrue(model.ledger!!.entries.isEmpty())
+            assertFalse(model.auto)
+            model.nav.setDemo(true)
+        }
+        snapshot("home-amoled")
+        ui.onNodeWithText("Insights").performClick()
+        ui.onNodeWithText("Cash flow").assertExists()
+        snapshot("insights-amoled")
+    }
+
+    @Test fun quickEntryProvidesManualFallback() {
+        val model = open()
+        ui.runOnIdle { model.setAppearance(ThemeChoice.DARK) }
+        ui.onNodeWithText("Bank & SMS").performClick()
+        ui.onNodeWithText("Auto-record SMS").assertExists()
+        snapshot("quick-entry")
+        ui.runOnIdle { assertFalse(model.auto) }
+        ui.onNodeWithText("Paste an alert").performClick()
+        ui.onNodeWithText("Bank message").performScrollTo().performTextInput("Rs. 350 paid to Marina Cafe via UPI")
+        ui.onNodeWithText("Review").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithText("Review entry").assertExists()
+        ui.onNodeWithText("350.00").assertExists()
+        ui.onNodeWithContentDescription("Close").performClick()
+        ui.runOnIdle { assertTrue(model.ledger!!.entries.isEmpty()) }
+    }
+
     @Test fun sampleIsSeparateAndTabsRender() {
         val model = open()
         ui.runOnIdle { model.setAppearance(ThemeChoice.DARK) }

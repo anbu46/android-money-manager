@@ -18,6 +18,19 @@ class StorageTest {
     private val date = LocalDate.of(2025, 10, 18)
     private val month = YearMonth.from(date)
 
+    @Test fun batchCannotOverwriteEditedEntries() {
+        LedgerStore(RuntimeEnvironment.getApplication(), null).use { store ->
+            val record = Entry("import", 1955, date, "food", Method.UPI, "Tea", 12L, Source.SMS, "Axis")
+            assertEquals(1, store.append(listOf(record, record)).second)
+            store.save(record.copy(note = "Corrected"))
+            val (data, added) = store.append(listOf(record))
+            assertEquals(0, added)
+            assertEquals("Corrected", data.entries.single().note)
+            assertEquals("Axis", data.entries.single().bank)
+            assertEquals(Source.SMS, data.entries.single().source)
+        }
+    }
+
     @Test fun createEditDeleteAndReopen() {
         val context = RuntimeEnvironment.getApplication()
         val group = Category("tea", "Tea", FlowType.EXPENSE, Glyph.COFFEE, 4)

@@ -24,6 +24,19 @@ private val midnight = darkColorScheme(
     onSurface = Color(0xFFF3F6FF), onBackground = Color(0xFFF3F6FF),
     onSurfaceVariant = Color(0xFFA8B5CE), outline = Color(0xFF8492AC)
 )
+// Black canvas and panels, with contrast reserved for controls and sheet edges.
+private val amoled = midnight.copy(
+    background = Color.Black, surface = Color.Black, surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF090B0C),
+    surfaceContainer = Color(0xFF0C0E10), surfaceContainerHigh = Color(0xFF15181B),
+    surfaceContainerHighest = Color(0xFF1D2023), surfaceVariant = Color(0xFF1A1E21),
+    surfaceDim = Color.Black, surfaceBright = Color(0xFF202428),
+    onBackground = Color(0xFFF5F7F9), onSurface = Color(0xFFF5F7F9),
+    onSurfaceVariant = Color(0xFFABB3BD), outline = Color(0xFF858D97),
+    outlineVariant = Color(0xFF2A3035), primaryContainer = Color(0xFF0C2A23),
+    secondaryContainer = Color(0xFF201E30)
+)
+
 private val daylight = lightColorScheme(
     primary = Color(0xFF006954), onPrimary = Color.White,
     primaryContainer = Color(0xFFD0F5E9), onPrimaryContainer = Color(0xFF005B49),
@@ -39,15 +52,22 @@ private val darkTints = listOf(Mint, Peach, Color(0xFF8ECAFF), Lilac, Color(0xFF
     Color(0xFF78DCE6), Color(0xFFFF94B5), Color(0xFFC0E793), Color(0xFFBDCADE))
 private val lightTints = listOf(0x006954, 0xB55124, 0x2066BA, 0x7253BC, 0x95640C,
     0x087B8B, 0xBD386F, 0x507B1F, 0x5C6E88).map { Color(0xFF000000L or it.toLong()) }
-private val tints = staticCompositionLocalOf { darkTints }
+private val LocalTints = staticCompositionLocalOf { darkTints }
 val colors @Composable get() = MaterialTheme.colorScheme
 val muted @Composable get() = colors.onSurfaceVariant
-@Composable fun tint(index: Int) = tints.current[index]
+@Composable fun tint(index: Int) = LocalTints.current[index]
 
 @Composable
 fun NilaTheme(mode: ThemeChoice, content: @Composable () -> Unit) {
-    val dark = mode == ThemeChoice.DARK || (mode == ThemeChoice.SYSTEM && isSystemInDarkTheme())
-    CompositionLocalProvider(tints provides if (dark) darkTints else lightTints) {
-        MaterialTheme(colorScheme = if (dark) midnight else daylight, content = content)
+    val scheme = when (mode) {
+        ThemeChoice.SYSTEM -> if (isSystemInDarkTheme()) midnight else daylight
+        ThemeChoice.DARK -> midnight
+        ThemeChoice.LIGHT -> daylight
+        ThemeChoice.AMOLED -> amoled
+    }
+    CompositionLocalProvider(LocalTints provides if (scheme === daylight) lightTints else darkTints) {
+        MaterialTheme(colorScheme = scheme, content = content)
     }
 }
+
+val isAmoled @Composable get() = colors.background == Color.Black

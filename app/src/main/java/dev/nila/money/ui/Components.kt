@@ -1,8 +1,14 @@
 package dev.nila.money.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -25,10 +31,38 @@ val SmallShape = RoundedCornerShape(16.dp)
 val LocalHidden = staticCompositionLocalOf { false }
 val gap = Arrangement.spacedBy(14.dp)
 
+/**
+ * Gentle staggered entrance for list content. [index] caps the delay so long
+ * lists still feel instant.
+ */
+@Composable
+fun Modifier.entrance(index: Int = 0): Modifier {
+    val shown = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay((index.coerceIn(0, 8) * 42).toLong())
+        shown.animateTo(1f, spring(dampingRatio = .82f, stiffness = 260f))
+    }
+    return graphicsLayer {
+        alpha = shown.value
+        translationY = (1f - shown.value) * 26f
+        scaleX = .985f + .015f * shown.value
+        scaleY = .985f + .015f * shown.value
+    }
+}
+
+/** Subtle press shrink for tappable rows and cards. */
+@Composable
+fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
+    val pressing by source.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if (pressing) .975f else 1f, spring(dampingRatio = .7f, stiffness = 420f), label = "Press")
+    return graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxWidth().clip(CardShape).background(colors.surface)
-        .border(1.dp, colors.outlineVariant.copy(alpha = .64f), CardShape), content = content)
+        .border(1.dp, colors.outlineVariant.copy(alpha = if (isAmoled) 1f else .64f), CardShape), content = content)
 }
 
 @Composable
@@ -83,16 +117,26 @@ fun Rail(content: @Composable RowScope.() -> Unit) {
 
 @Composable
 fun Bar(value: Float, color: Color) {
-    val progress by animateFloatAsState(value.coerceIn(0f, 1f), tween(530), label = "Budget progress")
-    Box(Modifier.fillMaxWidth().height(9.dp).clip(CircleShape).background(colors.surfaceVariant)
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(value) {
+        progress.animateTo(value.coerceIn(0f, 1f), spring(dampingRatio = .85f, stiffness = 120f))
+    }
+    Box(Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(colors.surfaceVariant)
         .semantics { progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(0f, 1f), 0f..1f) }) {
-        Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape).background(color))
+        Canvas(Modifier.matchParentSize()) {
+            val width = size.width * progress.value
+            drawRoundRect(Brush.horizontalGradient(listOf(color.copy(alpha = .72f), color)),
+                size = size.copy(width = width),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2))
+        }
     }
 }
 
 @Composable
 fun Primary(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 54.dp), enabled = enabled, shape = SmallShape) {
+    val press = remember { MutableInteractionSource() }
+    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 54.dp).pressScale(press),
+        enabled = enabled, shape = SmallShape, interactionSource = press) {
         Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -141,7 +185,12 @@ fun EventRow(data: Ledger, item: Entry, onClick: (() -> Unit)?) {
         Column(Modifier.weight(1f)) {
             Text(item.note.ifBlank { category.name }, fontWeight = FontWeight.Medium, fontSize = 16.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Caption(item.date.format(dateFormat) + " · " + item.method.label)
+            Caption(item.date.format(dateFormat) + " · " + item.method.label +
+                if (item.ref.isNotBlank()) " · UPI ${item.ref.takeLast(6)}" else "")
+            if (item.source != Source.MANUAL || item.bank.isNotEmpty()) {
+                Caption(listOf(item.bank, item.source.label).filter(String::isNotBlank).joinToString(" · "),
+                    color = colors.secondary)
+            }
         }
         Box(Modifier.widthIn(max = 144.dp)) {
             Amount(item.paise, color = if (income) colors.primary else colors.onSurface, sign = if (income) "+" else "−")

@@ -2,9 +2,9 @@
 
 ## Try the enclosed Android build
 
-The handoff ZIP includes `local-install/Nila-Money-1.0.0-debug.apk` for testing. Extract the ZIP, then open the APK on your phone. If Android asks, allow installation from that file manager for this install. Keep Play Protect enabled. You can revoke the temporary install permission afterwards.
+The handoff ZIP includes `local-install/NilaMoney-2.1.0.apk` for testing. Extract the ZIP, then open the APK on your phone. If Android asks, allow installation from that file manager for this install. Keep Play Protect enabled. You can revoke the temporary install permission afterwards.
 
-The APK is a debuggable build. Use sample records while testing. For personal use over time, generate a release APK using a private signing key you control. Debug keys vary by computer and CI run. A differently signed update cannot replace an existing install with the same package name. **Export the ledger first** if you need to uninstall, then restore the JSON after installation.
+The included ARM64 preview has debugging disabled and is signed with a temporary development key. The build variant uses dev.nila.money.preview2 and installs alongside version 1. Use sample records while testing. For personal use over time, generate a release APK using a private signing key you control. Debug keys vary by computer and CI run. A differently signed update cannot replace an existing install with the same package name. **Export the ledger first** if you need to uninstall, then restore the JSON after installation.
 
 ## Android Studio
 
@@ -22,19 +22,20 @@ macOS or Linux
 
 ```sh
 chmod +x gradlew
-./gradlew testDebugUnitTest lintDebug assembleDebug
+./gradlew testDebugUnitTest lintDebug assembleDebug assemblePreview
 ./gradlew assembleRelease
 ```
 
 Windows PowerShell
 
 ```powershell
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assemblePreview
 .\gradlew.bat assembleRelease
 ```
 
 | Output | Path |
 | --- | --- |
+| ARM64 preview | `app/build/outputs/apk/preview/app-preview.apk` |
 | Installable debug build | `app/build/outputs/apk/debug/app-debug.apk` |
 | Optimized unsigned release | `app/build/outputs/apk/release/app-release-unsigned.apk` |
 | Test report | `app/build/reports/tests/testDebugUnitTest/index.html` |
@@ -44,20 +45,20 @@ The command-line release output requires signing before installation. The Androi
 
 ## Vivo T2 5G
 
-The app supports Android 8.0 or newer and uses the Android permission prompt for reminders on Android 13+. It does not require the Internet, broad storage access, SMS access or a background service. The launcher shows **Nila Money**.
+The app supports Android 8.0 or newer and uses the Android permission prompt for reminders on Android 13+. Manual entry, photo recognition and statement import work without SMS access. Bank SMS collection is opt-in and restricted by Android. The bundled Latin recognition model requires no download during scanning. The launcher shows **Nila Money**.
 
 For USB deployment, enable developer options and USB debugging on your own phone, connect a data cable and approve the computer. You can also install through the file manager without USB debugging.
 
 ```sh
 adb devices
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/preview/app-preview.apk
 ```
 
 If notifications arrive late, check Nila’s notification permission and battery settings. Delivery uses an inexact alarm. Android and Funtouch OS can defer it while the phone is idle. Force-stopping the app can suspend reminders until Nila is reopened. The reminder never shows an amount.
 
 ## GitHub Actions
 
-The included workflow builds on pushes, pull requests and manual runs. Open **Actions → Android APK**, select a successful run and download **Nila-Money-debug** from Artifacts. Extract the artifact to access the APK. This workflow does not distribute signed production releases or publish to Google Play.
+The included workflow builds on pushes, pull requests and manual runs. Open **Actions → Android APK**, select a successful run and download **Nila-Money-ARM64** from Artifacts. Extract the artifact to access the APK. This workflow does not distribute signed production releases or publish to Google Play.
 
 ## Troubleshooting
 
@@ -68,3 +69,10 @@ The included workflow builds on pushes, pull requests and manual runs. Open **Ac
 - **App not installed** — verify the APK signature and check for an existing build signed with another key. Back up before removing it.
 
 [Android build documentation](https://developer.android.com/build/building-cmdline) · [AGP 8.9 compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes) · [Signing guide](https://developer.android.com/studio/publish/app-signing)
+
+
+## Variants
+
+The debug package uses the .dev suffix and supports Android Studio debugging. The preview uses the .preview2 suffix and contains ARM64 native code for the target phone. Release keeps dev.nila.money, supports other ABIs, uses shrinking and is unsigned until you sign it. CI builds are test-signed with a temporary runner key. Keep a private release key for durable updates.
+
+Before any public distribution, review SMS access eligibility, Google Play disclosures, ML Kit terms and current target SDK requirements. No service account, OAuth keys, provider tokens or bank logins are required to build these local features.

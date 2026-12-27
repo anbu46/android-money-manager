@@ -12,11 +12,20 @@ android {
         applicationId = "dev.nila.money"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "2.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
+        debug { applicationIdSuffix = ".dev" }
+        create("preview") {
+            applicationIdSuffix = ".preview2"
+            isDebuggable = false
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            ndk { abiFilters += "arm64-v8a" }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -43,6 +52,9 @@ dependencies {
     implementation(compose)
     testImplementation(compose)
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("androidx.compose.material3:material3")

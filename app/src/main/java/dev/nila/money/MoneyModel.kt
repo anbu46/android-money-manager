@@ -4,6 +4,12 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.core.content.edit
+import dev.nila.money.capture.*
+import dev.nila.money.ui.Editor
+import dev.nila.money.ui.Page
+import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -37,10 +43,125 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var hidden by mutableStateOf(prefs.getBoolean("hidden", false))
         private set
-    var minute by mutableStateOf(prefs.getInt("minute", -1))
+    var minute by mutableIntStateOf(prefs.getInt("minute", -1))
         private set
 
-    init { load() }
+    var lockEnabled by mutableStateOf(prefs.getBoolean("lock", false))
+        private set
+    var locked by mutableStateOf(lockEnabled)
+    var auto by mutableStateOf(BankAlerts.active(app))
+        private set
+    var review by mutableStateOf<Review?>(null)
+        private set
+    var bankLabel by mutableStateOf("")
+    var historyDays by mutableIntStateOf(90)
+    var captureMessage by mutableStateOf("")
+        private set
+    private var reload = false
+
+    init {
+        load()
+        viewModelScope.launch {
+            BankAlerts.changes.drop(1).collect {
+                if (busy) reload = true else load()
+            }
+        }
+    }
+
+    fun setLock(enabled: Boolean) {
+        prefs.edit { putBoolean("lock", enabled) }
+        lockEnabled = enabled
+        locked = false
+        notice = if (enabled) "App lock on" else "App lock off"
+    }
+
+    fun showError(message: String) { error = message }
+
+    fun refreshCapture() {
+        auto = BankAlerts.active(app)
+        if (prefs.getBoolean("missed", false)) {
+            prefs.edit { remove("missed") }
+            notice = "An alert could not be saved. Check recent bank SMS."
+        }
+    }
+
+    fun automatic(on: Boolean) {
+        runCatching { BankAlerts.enable(app, on) }
+            .onSuccess {
+                auto = on
+                notice = if (on) "Automatic bank SMS entries on" else "Automatic bank SMS entries off"
+            }.onFailure { showError("SMS access unavailable. Paste an alert or import your bank CSV.") }
+    }
+
+    fun scan(uri: Uri, cleanup: () -> Unit = {}) {
+        if (busy) { cleanup(); return }
+        val data = ledger ?: run { cleanup(); return }
+        captureMessage = "Reading the image on this device…"
+        runTask("Couldn’t read this image. Try a clear photo with the total visible, or enter it manually.", {
+            try { ReceiptReader.scan(app, uri) } finally { cleanup() }
+        }) { receipt ->
+            val seed = Payment(receipt.type, receipt.amount ?: 0L, receipt.date ?: nav.today,
+                receipt.title, receipt.method, "", Source.PHOTO, newKey()).toEntry(data)
+            nav.edit(Editor.Transaction(seed, draft = true, amounts = receipt.options))
+        }
+    }
+
+    fun paste(text: String) {
+        val data = ledger ?: return
+        val draft = PaymentText.sms(null, text, System.currentTimeMillis(), manual = true)
+        if (draft == null) {
+            showError("No clear INR payment found. Skip codes and pending alerts, or add a manual entry.")
+            return
+        }
+        if (data.entries.any { it.id == draft.id }) {
+            showError("This alert is already in your ledger.")
+            return
+        }
+        nav.edit(Editor.Transaction(draft.toEntry(data), draft = true))
+    }
+
+    private fun prepare(message: String, input: () -> Batch) {
+        val data = ledger ?: return
+        captureMessage = "Checking dates, amounts and duplicates…"
+        runTask(message, { input().review(data) }) {
+            review = it
+            if (nav.page != Page.CAPTURE) nav.move(Page.CAPTURE)
+        }
+    }
+
+    fun history() {
+        val days = historyDays
+        prepare("SMS history unavailable. Check permission or try a shorter range.") { BankAlerts.history(app, days) }
+    }
+
+    fun statement(uri: Uri) {
+        val bank = bankLabel.trim()
+        prepare("No readable transactions. Use a UTF-8 CSV with dates and debit/credit columns, or amount plus type. Limit 4 million characters.") {
+            requireNotNull(app.contentResolver.openInputStream(uri)).use { Statement.read(it, bank) }
+        }
+    }
+
+    fun finvu(uri: Uri) {
+        prepare("Choose an authorised Finvu FIFetch JSON file with INR deposit transactions, up to 8 MiB. A consent receipt alone contains no payments.") {
+            requireNotNull(app.contentResolver.openInputStream(uri)).use { Finvu.read(it) }
+        }
+    }
+
+    fun discardReview() { review = null }
+
+    fun accept(rows: List<Entry>) {
+        if (rows.isEmpty()) return
+        captureMessage = "Saving selected entries…"
+        runTask("Import cancelled. Check available space and the 25,000-entry limit. No partial import was saved.",
+            { store.append(rows) }) { (result, count) ->
+            ledger = result
+            review = null
+            nav.month = YearMonth.from(rows.maxBy { it.date }.date)
+            nav.activity()
+            nav.filters = Filters(allDates = true, source = rows.first().source)
+            notice = "Added $count transactions"
+        }
+    }
 
     fun load() = runTask("Couldn’t read local data. Your database hasn’t been reset.", { store.read() }) {
         ledger = it
@@ -49,17 +170,17 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setAppearance(value: ThemeChoice) {
         theme = value
-        prefs.edit().putString("theme", value.name).apply()
+        prefs.edit { putString("theme", value.name) }
     }
 
     fun toggleVisibility() {
         hidden = !hidden
-        prefs.edit().putBoolean("hidden", hidden).apply()
+        prefs.edit { putBoolean("hidden", hidden) }
     }
 
     fun reminder(minutes: Int) {
         minute = minutes
-        prefs.edit().putInt("minute", minutes).apply()
+        prefs.edit { putInt("minute", minutes) }
         Reminders.schedule(app)
         notice = if (minutes < 0) "Daily check-in off" else "Daily check-in saved"
     }
@@ -82,6 +203,11 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
                 error = failure
             } finally {
                 busy = false
+                captureMessage = ""
+                if (reload) {
+                    reload = false
+                    load()
+                }
             }
         }
     }

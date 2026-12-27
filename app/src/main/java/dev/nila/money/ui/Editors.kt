@@ -32,7 +32,7 @@ import java.util.Locale
 fun Editors(editor: Editor, data: Ledger, model: MoneyModel) {
     val nav = model.nav
     val title = when (editor) {
-        is Editor.Transaction -> if (editor.entry == null) "New transaction" else "Edit transaction"
+        is Editor.Transaction -> if (editor.draft) "Review entry" else if (editor.entry == null) "New transaction" else "Edit transaction"
         is Editor.Limit -> if ((editor.budget?.cap ?: 0L) > 0) "Edit budget" else "New budget"
         is Editor.Group -> if (editor.category == null) "New category" else "Edit category"
         Editor.Month -> "Choose a month"
@@ -51,7 +51,7 @@ fun Editors(editor: Editor, data: Ledger, model: MoneyModel) {
                 IconButton(close, enabled = !model.busy) { Symbol(Mark.Close, label = "Close") }
             }
             when (editor) {
-                is Editor.Transaction -> TransactionForm(editor.entry, data, model, close)
+                is Editor.Transaction -> TransactionForm(editor, data, model, close)
                 is Editor.Limit -> LimitForm(editor.budget, data, model, close)
                 is Editor.Group -> CategoryForm(editor.category, data, model, close)
                 Editor.Month -> Months(nav, close)
@@ -76,10 +76,15 @@ private fun AmountInput(amount: String, change: (String) -> Unit) {
 }
 
 @Composable
-private fun TransactionForm(entry: Entry?, data: Ledger, model: MoneyModel, close: () -> Unit) {
+private fun TransactionForm(editor: Editor.Transaction, data: Ledger, model: MoneyModel, close: () -> Unit) {
+    val entry = editor.entry
+    val fresh = entry == null || editor.draft
+    var bank by rememberSaveable { mutableStateOf(entry?.bank.orEmpty()) }
+    var ref by rememberSaveable { mutableStateOf(entry?.ref.orEmpty()) }
+    var confirmDuplicate by rememberSaveable { mutableStateOf(false) }
     val nav = model.nav
     val context = LocalContext.current
-    var amount by rememberSaveable { mutableStateOf(entry?.let { decimal(it.paise) } ?: "") }
+    var amount by rememberSaveable { mutableStateOf(entry?.takeIf { it.paise > 0 }?.let { decimal(it.paise) } ?: "") }
     var group by rememberSaveable { mutableStateOf(entry?.category ?: data.categories.first { it.type == FlowType.EXPENSE }.id) }
     var method by rememberSaveable { mutableStateOf(entry?.method ?: Method.UPI) }
     var note by rememberSaveable { mutableStateOf(entry?.note.orEmpty()) }
@@ -88,7 +93,7 @@ private fun TransactionForm(entry: Entry?, data: Ledger, model: MoneyModel, clos
         nav.filters.allDates || nav.month == YearMonth.from(nav.today) -> nav.today
         else -> nav.month.atDay(1)
     }
-    var day by rememberSaveable { mutableStateOf(defaultDate.toEpochDay()) }
+    var day by rememberSaveable { mutableLongStateOf(defaultDate.toEpochDay()) }
     val date = LocalDate.ofEpochDay(day)
     val type = data.byId.getValue(group).type
     Rail {
@@ -99,6 +104,14 @@ private fun TransactionForm(entry: Entry?, data: Ledger, model: MoneyModel, clos
         }
     }
     AmountInput(amount) { amount = it }
+    if (editor.draft) {
+        Caption("Check the amount, date and category before saving. Missing dates default to today.")
+        if (editor.amounts.size > 1) Rail {
+            editor.amounts.forEach { value ->
+                Choice(money(value), value == parsePaise(amount)) { amount = decimal(value) }
+            }
+        }
+    }
     OutlinedTextField(note, { if (it.length <= 120 && it.none(Char::isISOControl)) note = it },
         Modifier.fillMaxWidth(), singleLine = true, shape = SmallShape,
         label = { Text("Note or merchant (optional)") },
@@ -120,20 +133,49 @@ private fun TransactionForm(entry: Entry?, data: Ledger, model: MoneyModel, clos
         Text(date.format(dateFormat))
     }
     val paise = parsePaise(amount)
-    val full = entry == null && data.entries.size >= MAX_ENTRIES
+    OutlinedTextField(bank, { if (it.length <= 40 && it.none(Char::isISOControl)) bank = it },
+        Modifier.fillMaxWidth(), singleLine = true, shape = SmallShape, label = { Text("Bank or wallet (optional)") })
+    OutlinedTextField(ref, { next -> if (next.length <= 22 && next.all(Char::isDigit)) ref = next },
+        Modifier.fillMaxWidth(), singleLine = true, shape = SmallShape,
+        label = { Text("UPI / UTR reference (optional)") },
+        supportingText = { Text("The 12-digit number from your payment app. Used to spot duplicates.") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+    val refDuplicates = if (paise != null) data.duplicatesOf(ref, paise, entry?.id) else emptyList()
+    if (refDuplicates.isNotEmpty()) {
+        Caption("Duplicate warning: ${refDuplicates.size} existing " +
+            (if (refDuplicates.size == 1) "entry has" else "entries have") +
+            " this UPI reference and the same amount (${refDuplicates.first().date.format(dateFormat)}).",
+            color = colors.error)
+    }
+    if (fresh && paise != null && data.entries.any { it.date == date && it.paise == paise && data.category(it).type == type }) {
+        Caption("Possible duplicate. Another entry has this amount and date.", color = colors.tertiary)
+    }
+    val full = fresh && data.entries.size >= MAX_ENTRIES
     if (full) Caption("The ledger is full. Back up your data before removing old entries.", color = colors.error)
-    Primary("Save transaction", !full && paise != null && !model.busy) {
-        if (paise != null) {
-            val item = entry?.copy(paise = paise, date = date, category = group, method = method, note = note.trim())
-                ?: Entry(paise = paise, date = date, category = group, method = method, note = note.trim())
-            model.save(item) {
-                nav.month = YearMonth.from(date)
-                nav.filters = Filters()
-                close()
-            }
+    fun persist() {
+        if (paise == null) return
+        val item = entry?.copy(paise = paise, date = date, category = group, method = method, note = note.trim())
+            ?: Entry(paise = paise, date = date, category = group, method = method, note = note.trim())
+        model.save(item.copy(bank = bank.trim(), ref = ref.trim())) {
+            nav.month = YearMonth.from(date)
+            if (nav.page == Page.CAPTURE) nav.move(Page.HOME)
+            nav.filters = Filters()
+            close()
         }
     }
-    if (entry != null) DeleteAction("transaction") { model.remove(entry, close) }
+    Primary("Save transaction", !full && paise != null && !model.busy) {
+        if (refDuplicates.isNotEmpty()) confirmDuplicate = true else persist()
+    }
+    if (confirmDuplicate) {
+        Confirm("Save duplicate anyway?",
+            "Another entry already has UPI reference $ref for the same amount. " +
+                "Saving will keep both entries and count the amount twice.",
+            "Save anyway", { confirmDuplicate = false }) {
+            confirmDuplicate = false
+            persist()
+        }
+    }
+    if (entry != null && !editor.draft) DeleteAction("transaction") { model.remove(entry, close) }
 }
 
 @Composable
@@ -267,6 +309,21 @@ private fun FilterForm(data: Ledger, nav: Navigation, close: () -> Unit) {
     Rail {
         Choice("Any", filters.method == null) { filters = filters.copy(method = null) }
         Method.entries.forEach { Choice(it.label, filters.method == it) { filters = filters.copy(method = it) } }
+    }
+    Caption("Entry source")
+    Rail {
+        Choice("All", filters.source == null) { filters = filters.copy(source = null) }
+        Source.entries.forEach { source ->
+            Choice(source.label, filters.source == source) { filters = filters.copy(source = source) }
+        }
+    }
+    val banks = remember(data) { data.entries.map { it.bank }.filter(String::isNotBlank).distinct().sorted() }
+    if (banks.isNotEmpty()) {
+        Caption("Bank")
+        Rail {
+            Choice("Any", filters.bank == null) { filters = filters.copy(bank = null) }
+            banks.forEach { bank -> Choice(bank, filters.bank == bank) { filters = filters.copy(bank = bank) } }
+        }
     }
     Caption("Sort by")
     Rail { Sort.entries.forEach { Choice(it.label, filters.sort == it) { filters = filters.copy(sort = it) } } }

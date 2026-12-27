@@ -27,13 +27,14 @@ val pagePadding = PaddingValues(start = 18.dp, top = 9.dp, end = 18.dp, bottom =
 fun Home(data: Ledger, current: Summary, nav: Navigation, toggle: () -> Unit) {
     val amountsHidden = LocalHidden.current
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = gap) {
-        item { BalanceCard(current, toggle) }
+        item { Box(Modifier.entrance(0)) { BalanceCard(current, toggle) } }
+        if (!nav.sample) item { Box(Modifier.entrance(1)) { QuickActions(nav) } }
         if (data.entries.isEmpty() && data.budgets.isEmpty()) {
             item {
-                Blank(Mark.Coin, "Start with one entry", "Add a payment or a payday. Your monthly totals and insights will update here.",
+                Blank(Mark.Coin, "Start with one entry", "Log an expense or income to see your monthly totals.",
                     "Add first transaction") { nav.edit(Editor.Transaction()) }
             }
-            item { Panel { Option(Mark.Play, "Explore a sample month", "Try Nila with example numbers", colors.secondary) { nav.setDemo(true) } } }
+            item { Panel { Option(Mark.Play, "Explore a sample month", "Preview with sample data", colors.secondary) { nav.setDemo(true) } } }
         } else {
             item {
                 Panel {
@@ -51,7 +52,7 @@ fun Home(data: Ledger, current: Summary, nav: Navigation, toggle: () -> Unit) {
                 }
             }
             if (current.expenses > 0 && !amountsHidden) item {
-                val previous = data.summary(current.month.minusMonths(1)).expenses
+                val previous = remember(data, current.month) { data.summary(current.month.minusMonths(1)).expenses }
                 val biggest = current.spending.maxByOrNull { it.value }!!
                 val message = if (previous > 0) {
                     val difference = current.expenses - previous
@@ -61,7 +62,13 @@ fun Home(data: Ledger, current: Summary, nav: Navigation, toggle: () -> Unit) {
                         else -> "${money(-difference)} less than last month"
                     }
                 } else "${data.byId.getValue(biggest.key).name} leads your spending"
-                Panel { Option(Mark.Chart, message, "Explore spending insights", colors.secondary) { nav.move(Page.REPORT) } }
+                Row(Modifier.fillMaxWidth().clip(SmallShape).clickable { nav.move(Page.REPORT) }
+                    .padding(horizontal = 5.dp, vertical = 12.dp),
+                    Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Symbol(Mark.Chart, colors.secondary, 19.dp)
+                    Caption(message, Modifier.weight(1f), colors.onSurface)
+                    Symbol(Mark.Right, muted, 16.dp, "Explore spending insights")
+                }
             }
             item {
                 Column {
@@ -83,28 +90,30 @@ fun Home(data: Ledger, current: Summary, nav: Navigation, toggle: () -> Unit) {
 @Composable
 private fun BalanceCard(summary: Summary, toggle: () -> Unit) {
     val hidden = LocalHidden.current
-    Box(Modifier.fillMaxWidth().clip(CardShape)
-        .background(Brush.linearGradient(listOf(Color(0xFF192642), Color(0xFF232654), Color(0xFF414681))))) {
+    val card = if (isAmoled) Modifier.background(Color.Black).border(1.dp, colors.outlineVariant, CardShape)
+        else Modifier.background(Brush.linearGradient(listOf(Color(0xFF192642), Color(0xFF232654), Color(0xFF414681))))
+    Box(Modifier.fillMaxWidth().clip(CardShape).then(card)) {
         NightSky(Modifier.matchParentSize())
-        Column(Modifier.padding(horizontal = 21.dp, vertical = 19.dp)) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("MONTHLY BALANCE", color = Color(0xFFD8DEF6), fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp, letterSpacing = 1.5.sp)
+                Text("Monthly balance", color = Color(0xFFD8DEF6), fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp, letterSpacing = (-.15).sp)
                 IconButton(toggle) {
                     Symbol(if (hidden) Mark.Hidden else Mark.Eye, Color(0xFFD8DEF6), 19.dp,
                         if (hidden) "Show amounts" else "Hide amounts")
                 }
             }
-            AnimatedContent(summary.net, transitionSpec = {
-                (slideInVertically { it / 4 } + fadeIn()).togetherWith(fadeOut(tween(100)))
-            }, label = "Balance") { net ->
-                Amount(net, Modifier.fillMaxWidth(.88f), Color.White, 38)
+            // Elegant count-up: the balance eases to its new value instead of snapping.
+            val shownNet = remember { Animatable(0f) }
+            LaunchedEffect(summary.net) {
+                shownNet.animateTo(summary.net.toFloat(),
+                    spring(dampingRatio = .9f, stiffness = 55f))
             }
-            Spacer(Modifier.height(8.dp))
-            Caption("Income minus expenses", color = Color(0xFFC1C8E7))
-            Spacer(Modifier.height(23.dp))
+            Amount(if (hidden) summary.net else shownNet.value.toLong(),
+                Modifier.fillMaxWidth(.88f), Color.White, 38)
+            Spacer(Modifier.height(18.dp))
             HorizontalDivider(color = Color.White.copy(alpha = .16f))
-            Spacer(Modifier.height(17.dp))
+            Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (incoming in listOf(true, false)) {
                     val tint = if (incoming) Mint else Peach
@@ -126,22 +135,23 @@ private fun BalanceCard(summary: Summary, toggle: () -> Unit) {
 
 @Composable
 private fun NightSky(modifier: Modifier) {
+    val black = isAmoled
     val time = remember { Animatable(0f) }
     LaunchedEffect(Unit) { time.animateTo(1f, tween(950, easing = FastOutSlowInEasing)) }
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val r = size.minDimension * .133f
-        val center = Offset(w * .824f, h * .248f - (1f - time.value) * r * .45f)
-        drawCircle(Brush.radialGradient(listOf(Lilac.copy(alpha = .29f), Color.Transparent),
-            center, r * 3.6f), r * 3.6f, center)
-        repeat(8) { i ->
+        val r = minOf(size.minDimension * .144f, w * .085f)
+        val center = Offset(w * .832f, h * .263f - (1f - time.value) * r * .45f)
+        drawCircle(Brush.radialGradient(listOf(Lilac.copy(alpha = if (black) .145f else .29f), Color.Transparent),
+            center, r * 2.7f), r * 2.7f, center)
+        repeat(5) { i ->
             val dy = i * h * .026f
             val path = Path().apply {
-                moveTo(w * .24f, h * .88f + dy)
-                cubicTo(w * .48f, h * .35f + dy, w * .84f, h * .93f + dy, w * 1.14f, h * .05f + dy)
+                moveTo(w * .34f, h * .72f + dy)
+                cubicTo(w * .60f, h * .30f + dy, w * .87f, h * .92f + dy, w * 1.14f, h * .03f + dy)
             }
-            drawPath(path, Lilac.copy(alpha = .105f), style = Stroke(.75.dp.toPx()))
+            drawPath(path, Lilac.copy(alpha = time.value * .115f), style = Stroke(.75.dp.toPx()))
         }
         val moon = Path().apply {
             moveTo(center.x, center.y - r)
@@ -158,6 +168,17 @@ private fun NightSky(modifier: Modifier) {
             val len = r * if (i == 1) .13f else .074f
             drawLine(Color.White, p - Offset(len, 0f), p + Offset(len, 0f), 1.dp.toPx())
             drawLine(Color.White, p - Offset(0f, len), p + Offset(0f, len), 1.dp.toPx())
+        }
+        // One soft sheen sweep across the card as it arrives.
+        val sweep = time.value
+        if (sweep in 0.01f..0.99f) {
+            val x = -w * .35f + sweep * w * 1.7f
+            drawRect(
+                Brush.linearGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = .07f), Color.Transparent),
+                    start = Offset(x, 0f), end = Offset(x + w * .38f, h)
+                )
+            )
         }
     }
 }

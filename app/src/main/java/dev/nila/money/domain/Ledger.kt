@@ -42,8 +42,11 @@ val dateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Lo
 fun newKey() = UUID.randomUUID().toString()
 
 enum class FlowType(val label: String) { EXPENSE("Expense"), INCOME("Income") }
+enum class Source(val label: String) {
+    MANUAL("Manual"), SMS("Bank SMS"), STATEMENT("Statement"), PHOTO("Receipt"), FINVU("Finvu")
+}
 enum class Method(val label: String) { UPI("UPI"), CASH("Cash"), CARD("Card"), BANK("Bank"), OTHER("Other") }
-enum class ThemeChoice(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
+enum class ThemeChoice(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark"), AMOLED("AMOLED") }
 enum class Glyph { FOOD, TRAVEL, BAG, HOUSE, BOLT, HEALTH, PLAY, BOOK, GIFT, CASE, COIN, TAG, HEART, STAR, COFFEE, CAR }
 
 data class Category(
@@ -61,8 +64,20 @@ data class Entry(
     val category: String,
     val method: Method,
     val note: String,
-    val created: Long = System.currentTimeMillis()
+    val created: Long = System.currentTimeMillis(),
+    val source: Source = Source.MANUAL,
+    val bank: String = "",
+    /** UPI / UTR reference number, when known. Empty when not recorded. */
+    val ref: String = ""
 )
+
+/** Canonical form used for duplicate matching: trimmed, upper-case, separators removed. */
+fun normalizeRef(ref: String): String = ref.trim().uppercase(Locale.ROOT).replace(Regex("[\\s\\-_/]"), "")
+
+/** A reference is only trusted for duplicate matching when it is long enough to be unique. */
+fun usableRef(ref: String): Boolean = normalizeRef(ref).length >= 6
+
+data class DuplicateGroup(val ref: String, val paise: Long, val entries: List<Entry>)
 
 data class Budget(val month: YearMonth, val category: String, val cap: Long) {
     fun remaining(spent: Long) = cap - spent
@@ -94,6 +109,8 @@ data class Filters(
     val category: String? = null,
     val method: Method? = null,
     val allDates: Boolean = false,
+    val source: Source? = null,
+    val bank: String? = null,
     val sort: Sort = Sort.LATEST
 )
 
@@ -145,9 +162,13 @@ data class Ledger(
             val group = category(entry)
             (filters.type == null || group.type == filters.type) &&
                 (filters.category == null || filters.category == group.id) &&
+                (filters.source == null || filters.source == entry.source) &&
+                (filters.bank == null || filters.bank == entry.bank) &&
                 (filters.method == null || filters.method == entry.method) &&
                 (query.isEmpty() || entry.note.contains(query, true) || group.name.contains(query, true) ||
-                    entry.method.label.contains(query, true) || decimal(entry.paise).contains(query))
+                    entry.method.label.contains(query, true) || entry.bank.contains(query, true) ||
+                    entry.source.label.contains(query, true) || entry.ref.contains(query, true) ||
+                    decimal(entry.paise).contains(query))
         }
         return when (filters.sort) {
             Sort.LATEST -> result.sortedWith(newestFirst)
@@ -156,6 +177,27 @@ data class Ledger(
             Sort.SMALLEST -> result.sortedBy { it.paise }
         }
     }
+
+    /** Groups of entries sharing the same UPI/UTR reference AND the same amount. */
+    fun duplicates(): List<DuplicateGroup> = entries
+        .filter { usableRef(it.ref) }
+        .groupBy { normalizeRef(it.ref) to it.paise }
+        .filterValues { it.size > 1 }
+        .map { (key, rows) -> DuplicateGroup(key.first, key.second, rows.sortedWith(newestFirst)) }
+        .sortedWith(compareByDescending<DuplicateGroup> { it.entries.size }.thenByDescending { it.paise })
+
+    /** Same reference reused with different amounts — worth a look, not always an error. */
+    fun refConflicts(): List<Pair<String, List<Entry>>> = entries
+        .filter { usableRef(it.ref) }
+        .groupBy { normalizeRef(it.ref) }
+        .filterValues { rows -> rows.map { it.paise }.distinct().size > 1 }
+        .map { (ref, rows) -> ref to rows.sortedWith(newestFirst) }
+        .sortedByDescending { it.second.size }
+
+    /** Existing entries that duplicate [ref] + [paise], excluding [excludeId]. */
+    fun duplicatesOf(ref: String, paise: Long, excludeId: String? = null): List<Entry> =
+        if (!usableRef(ref)) emptyList()
+        else entries.filter { it.id != excludeId && it.paise == paise && normalizeRef(it.ref) == normalizeRef(ref) }
 
     fun validate(): Ledger {
         require(categories.size in 2..MAX_CATEGORIES && byId.size == categories.size)
@@ -168,6 +210,8 @@ data class Ledger(
         require(entries.size <= MAX_ENTRIES && entries.distinctBy { it.id }.size == entries.size)
         entries.forEach {
             require(keyPattern.matches(it.id) && it.paise in 1..MAX_PAISE && it.category in byId)
+            require(it.bank.length <= 40 && it.bank.none(Char::isISOControl))
+            require(it.ref.length <= 64 && it.ref.none(Char::isISOControl))
             require(it.note.length <= 120 && it.note.none(Char::isISOControl))
             require(it.date.year in 1900..2200 && it.created >= 0)
         }

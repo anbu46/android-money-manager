@@ -9,7 +9,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 object Files {
-    private const val VERSION = 1
+    private const val VERSION = 3
     private const val MAX_BYTES = 32 * 1024 * 1024
 
     fun backup(data: Ledger): String = JSONObject().apply {
@@ -34,6 +34,9 @@ object Files {
                 put("method", e.method.name)
                 put("note", e.note)
                 put("created", e.created)
+                put("source", e.source.name)
+                put("bank", e.bank)
+                put("ref", e.ref)
             })
         })
         put("budgets", JSONArray().apply {
@@ -86,7 +89,8 @@ object Files {
         }
         require(!quoted && depth == 0)
         val obj = JSONObject(json)
-        require(obj.text("format") == "nila-money" && obj.number("version") == VERSION.toLong())
+        val version = obj.number("version")
+        require(obj.text("format") == "nila-money" && version in 1..VERSION.toLong())
         require(obj.text("currency") == "INR")
         val categories = obj.rows("categories", MAX_CATEGORIES) {
             val tint = it.number("tint")
@@ -96,7 +100,10 @@ object Files {
         }
         val entries = obj.rows("entries", MAX_ENTRIES) {
             Entry(it.text("id"), it.number("paise"), LocalDate.parse(it.text("date")),
-                it.text("category"), Method.valueOf(it.text("method")), it.text("note"), it.number("created"))
+                it.text("category"), Method.valueOf(it.text("method")), it.text("note"), it.number("created"),
+                if (version == 1L) Source.MANUAL else Source.valueOf(it.text("source")),
+                if (version == 1L) "" else it.text("bank"),
+                if (version < 3L || !it.has("ref") || it.isNull("ref")) "" else it.text("ref"))
         }
         val budgets = obj.rows("budgets", MAX_BUDGETS) {
             Budget(YearMonth.parse(it.text("month")), it.text("category"), it.number("cap"))
@@ -110,12 +117,13 @@ object Files {
     }
 
     fun csv(data: Ledger) = buildString {
-        append("\uFEFFDate,Type,Amount (INR),Category,Method,Note\r\n")
+        append("\uFEFFDate,Type,Amount (INR),Category,Method,Note,Source,Bank,Reference\r\n")
         for (entry in data.entries) {
             val category = data.category(entry)
             append(entry.date).append(',').append(category.type.label).append(',')
             append(decimal(entry.paise)).append(',').append(cell(category.name)).append(',')
-            append(entry.method.label).append(',').append(cell(entry.note)).append("\r\n")
+            append(entry.method.label).append(',').append(cell(entry.note)).append(',').append(entry.source.label)
+            append(',').append(cell(entry.bank)).append(',').append(cell(entry.ref)).append("\r\n")
         }
     }
 }

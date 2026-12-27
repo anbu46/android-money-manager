@@ -1,6 +1,8 @@
 package dev.nila.money.ui
 
 import android.Manifest
+import androidx.activity.compose.LocalActivity
+import dev.nila.money.MainActivity
 import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,7 +11,21 @@ import android.provider.Settings as DeviceSettings
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -30,24 +46,32 @@ import java.util.Locale
 @Composable
 fun Settings(model: MoneyModel, data: Ledger) {
     val nav = model.nav
-    val backup = rememberLauncherForActivityResult(CreateDocument("application/json")) { uri ->
-        if (uri != null) model.export(uri, false)
-    }
-    val csv = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
-        if (uri != null) model.export(uri, true)
-    }
-    val restore = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) model.preview(uri) }
+    val activity = LocalActivity.current as MainActivity
     var expanded by rememberSaveable { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = gap) {
         item {
             Panel {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Appearance", style = MaterialTheme.typography.titleMedium)
-                    Rail {
-                        ThemeChoice.entries.forEach { theme ->
-                            Choice(theme.label, model.theme == theme) { model.setAppearance(theme) }
-                        }
-                    }
+                    AppearancePicker(model.theme, model::setAppearance)
+                }
+            }
+        }
+        item {
+            Panel {
+                Option(Mark.Lock, "App lock", if (model.lockEnabled) "On · tap to disable" else "Use fingerprint or phone lock") {
+                    activity.authenticate(if (model.lockEnabled) "disable" else "enable")
+                }
+                Option(Mark.Bank, "Bank & SMS", "Account Aggregator, statements and payment alerts", colors.secondary) {
+                    nav.previous = Page.HOME
+                    nav.page = Page.CAPTURE
+                }
+                val dupes = remember(data) { data.duplicates().size }
+                Option(Mark.Search, "Duplicate check",
+                    if (dupes > 0) "$dupes possible duplicate ${if (dupes == 1) "group" else "groups"} by UPI reference"
+                    else "Find repeats by UPI / UTR reference and amount",
+                    if (dupes > 0) colors.tertiary else colors.primary) {
+                    nav.move(Page.DUPLICATES)
                 }
             }
         }
@@ -57,13 +81,13 @@ fun Settings(model: MoneyModel, data: Ledger) {
                 Heading("Your data")
                 Panel {
                     Option(Mark.Save, "Back up ledger", "JSON · transactions, categories and budgets") {
-                        if (!model.busy) backup.launch("Nila-${nav.today}.json")
+                        activity.exportJson()
                     }
                     Option(Mark.Open, "Restore backup", "Review a Nila JSON file before replacing data", colors.secondary) {
-                        if (!model.busy) restore.launch(arrayOf("*/*"))
+                        activity.restoreJson()
                     }
                     Option(Mark.Ledger, "Export transactions", "CSV · all dates, for spreadsheets", colors.tertiary) {
-                        if (!model.busy) csv.launch("Nila-activity-${nav.today}.csv")
+                        activity.exportCsv()
                     }
                 }
                 Caption("Exports contain visible, unencrypted amounts and notes. Save them somewhere private.",
@@ -91,7 +115,7 @@ fun Settings(model: MoneyModel, data: Ledger) {
         }
         item {
             Panel { Option(Mark.Play, "Explore a sample month", "Read-only preview", colors.secondary) { nav.setDemo(true) } }
-            Caption("Nila Money 1.0.0  ·  INR  ·  Stored on this device", Modifier.padding(12.dp))
+            Caption("Nila Money 2.2.0  ·  INR  ·  Stored on this device", Modifier.padding(12.dp))
         }
     }
 }
@@ -149,6 +173,49 @@ private fun DailyCheckIn(model: MoneyModel) {
         }
         if (enabled) TextButton({ enable() }, Modifier.padding(horizontal = 14.dp)) {
             Text(if (blocked) "Allow notifications" else "Change time")
+        }
+    }
+}
+
+@Composable
+private fun AppearancePicker(current: ThemeChoice, pick: (ThemeChoice) -> Unit) {
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        ThemeChoice.entries.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                pair.forEach { mode ->
+                    val active = mode == current
+                    val ink by animateColorAsState(
+                        if (active) colors.primary else colors.outlineVariant, tween(170), label = "Theme outline"
+                    )
+                    val reveal by animateFloatAsState(if (active) 1f else 0f, tween(170), label = "Theme check")
+                    val sample = when (mode) {
+                        ThemeChoice.SYSTEM -> listOf(Color.White, Color.White, Night, Night)
+                        ThemeChoice.LIGHT -> listOf(Color.White, Color(0xFFDBE9F9))
+                        ThemeChoice.DARK -> listOf(Color(0xFF323C75), Night)
+                        ThemeChoice.AMOLED -> listOf(Color.Black, Color.Black)
+                    }
+                    Row(Modifier.weight(1f).clip(SmallShape)
+                        .background(if (active) colors.primary.copy(alpha = .085f) else colors.surface)
+                        .border(1.dp, ink, SmallShape)
+                        .selectable(active, role = Role.RadioButton) { pick(mode) }
+                        .heightIn(min = 54.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(22.dp).clip(CircleShape).background(Brush.linearGradient(sample))
+                            .border(1.dp, colors.outline, CircleShape), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(22.dp).graphicsLayer {
+                                alpha = reveal
+                                scaleX = reveal
+                                scaleY = reveal
+                            }.background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
+                                Symbol(Mark.Check, colors.onPrimary, 16.dp)
+                            }
+                        }
+                        Text(mode.label, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                            color = if (active) colors.primary else colors.onSurface)
+                    }
+                }
+            }
         }
     }
 }
