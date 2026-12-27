@@ -8,12 +8,12 @@ import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Simple income/expense tracker. Data is stored locally in SharedPreferences. */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     data class Transaction(val title: String, val amount: Double, val isIncome: Boolean)
 
