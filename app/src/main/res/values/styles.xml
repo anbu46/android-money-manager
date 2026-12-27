@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Nila Money</string>
+    <color name="midnight">#0E1029</color>
+    <style name="Theme.Nila" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/midnight</item>
+        <item name="android:colorAccent">#91F5D8</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

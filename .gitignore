@@ -1,8 +1,30 @@
-*.iml
+# Android Studio, Gradle and machine-specific files
 .gradle/
+.kotlin/
+.idea/
+*.iml
+**/build/
 local.properties
-/build/
-/app/build/
-captures/
 .externalNativeBuild/
 .cxx/
+captures/
+.DS_Store
+Thumbs.db
+
+# Signing material, local installers, backups and device data
+*.keystore
+*.jks
+key.properties
+keystore.properties
+.env
+.env.*
+*.apk
+*.aab
+*.apks
+*.idsig
+*.db
+*.db-*
+*.sqlite*
+*.csv
+Nila-*.json
+/local-install/
